@@ -1,0 +1,190 @@
+---
+title: "Which Severe Weather Events Caused the Most Harm in the U.S. in 2026?"
+author: "Morzina Sarker"
+date: "2026-12-01"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, warning = FALSE)
+```
+
+# Synopsis 
+
+This report analyzes NOAA's Storm Events Database to find which severe weather events were the biggest threat to people's health and property in the U.S. from January through August 2026. The details, locations, and fatalities files were joined by EVENT_ID, and only one row was kept for each event so that nothing was counted twice. Based on the results, Excessive Heat caused the most deaths and injuries combined, and heat related events together caused about 199 of the 555 recorded deaths. Thunderstorm Wind was the most common event type and the most common event in 35 of the 50 states and DC, whereas hail, drought, and high wind were the most common in several Plains, Southern, and Western states. Most events followed seasonal patterns, with cold and winter storms peaking in January, hail in April, tornadoes and thunderstorm wind in June, and heat in July. In regards to economic damage, Wildfires and Flash Floods caused the most, at about $1.65 billion and $1.52 billion. Overall, the events that harm the most people are mostly not the same events that cause the most property damage. 
+
+
+
+
+
+# Data Processing 
+All of the data in this analysis report is from NOAA's Storm Events Database (https://www.ncei.noaa.gov/pub/data/swdi/stormevents/csvfiles/). There are three files, which include event details, fatalities, and locations. I downloaded the 2026 version of each since those were the most recent files, unzipped each, and then combined them into one data set by matching EVENT_ID. To understand what each variable meant and its significance, I used NOAA's "Storm Data Bulk Data Format" file. It is important to note that the files only include events up to August 2026, so this analysis covers January through August 2026. 
+
+
+```{r load-data}
+library(dplyr)
+library(readr)
+folder_path <- "/Users/morzinasarker/Desktop/StormFinalProject"
+details_file <- file.path(folder_path, "StormEvents_details-ftp_v1.0_d2026_c20261119.csv")
+fatalities_file <- file.path(folder_path, "StormEvents_fatalities-ftp_v1.0_d2026_c20261119.csv")
+locations_file <- file.path(folder_path, "StormEvents_locations-ftp_v1.0_d2026_c20261119.csv")
+details <- read_csv(details_file, show_col_types = FALSE)
+fatalities <- read_csv(fatalities_file, show_col_types = FALSE)
+locations <- read_csv(locations_file, show_col_types = FALSE)
+
+joined_data <- details %>%
+  left_join(locations, by = "EVENT_ID") %>%
+  left_join(fatalities, by = "EVENT_ID")
+
+output_file <- file.path(folder_path, "StormEvents_joined_data.csv")
+write_csv(joined_data, output_file)
+message("Joined data saved to: ", output_file)
+print(head(joined_data))
+```
+```{r packages}
+library(tidyr)
+library(ggplot2)
+library(scales)
+library(knitr)
+```
+
+Given that a single event can have more than one location record and/or fatality record, joining the files causes the same event to show up in multiple rows. So, if I added up the deaths using the joined data, I would get 1,384 deaths instead of the actual 555. To fix this, I kept only one row for each event using EVENT_ID. 
+
+```{r one-row-per-event}
+events <- joined_data %>%
+  distinct(EVENT_ID, .keep_all = TRUE) %>%
+  rename_with(~ sub("\\.x$", "", .x), ends_with(".x")) %>%
+  select(all_of(names(details)))
+
+c(rows_in_joined_data = nrow(joined_data),
+  unique_events       = nrow(events),
+  events_in_details   = nrow(details))
+  
+c(wrong = sum(joined_data$DEATHS_DIRECT + joined_data$DEATHS_INDIRECT),
+  correct = sum(events$DEATHS_DIRECT + events$DEATHS_INDIRECT))
+```
+In NOAA's documentation, property and crop damage are stored as text, so I converted these values into dollars. For health impact, I added the direct and indirect deaths and injuries. Additionally, I included the months in order and for the state analysis, I kept the 50 states and DC, thus removing marine areas and territories. 
+
+
+```{r clean-variables}
+parse_damage <- function(x) {
+  x <- toupper(trimws(as.character(x)))
+  multiplier <- case_when(grepl("K$", x) ~ 1e3, grepl("M$", x) ~ 1e6,
+                          grepl("B$", x) ~ 1e9, TRUE ~ 1)
+  value <- suppressWarnings(as.numeric(sub("[KMB]$", "", x)))
+  ifelse(is.na(value), 0, value * multiplier)
+}
+
+events <- events %>% 
+  mutate(fatalities_total = DEATHS_DIRECT + DEATHS_INDIRECT,
+         injuries_total = INJURIES_DIRECT + INJURIES_INDIRECT,
+         prop_dmg = parse_damage(DAMAGE_PROPERTY),
+         crop_dmg = parse_damage(DAMAGE_CROPS),
+         total_dmg = prop_dmg + crop_dmg, 
+         month = factor(MONTH_NAME, levels = month.name))
+us_states <- c(toupper(state.name), "DISTRICT OF COLUMBIA")
+events_states <- events %>% filter(STATE %in% us_states)
+```
+
+# Results 
+
+## Q1: Across the United States, which types of events (as indicated in the EVENT_TYPE variable) are most harmful with respect to population health?
+```{r health-table}
+health_by_type <- events %>%
+  group_by(EVENT_TYPE) %>%
+  summarise(events = n (),
+            fatalities = sum(fatalities_total, na.rm = TRUE),
+            injuries = sum(injuries_total, na.rm = TRUE),
+            total_harm = fatalities + injuries, .groups = "drop") %>%
+  arrange(desc(total_harm))
+kable(head(health_by_type, 10), caption = "Table 1. Top 10 event types by deaths and injuries, JAN-AUG 2026 ")
+```
+```{r fig1, fig.cap= "FIGURE 1. Deaths(left) and Injuries(right)for the 10 most harmful event types, JAN-AUG 2026"}
+top10_health <- head(health_by_type, 10)
+top10_health %>%
+  select(EVENT_TYPE, Deaths = fatalities, Injuries = injuries) %>%
+  pivot_longer(c(Deaths, Injuries), names_to = "measure", values_to = "people") %>%
+  mutate(EVENT_TYPE = factor(EVENT_TYPE, levels = rev(top10_health$EVENT_TYPE))) %>%
+  ggplot(aes(x = people, y = EVENT_TYPE, fill = measure)) + geom_col(show.legend = FALSE) + 
+  facet_wrap(~ measure, scales = "free_x") + 
+  labs(title = "Most harmful weather events, U.S. 2026", x = "Number of people", y = NULL) + theme_minimal()
+```
+
+Based on the results, Excessive Heat was the most harmful event type as it caused 958 deaths and injuries combined (99 deaths and 859 injuries). Tornadoes (298 deaths and injuries) and Thunderstorm Wind (173 deaths and injuries) were the next most harmful. Heat (100) and Excessive Heat(99) were the most dangerous cause for deaths alone. Heat and Excessive Heat caused about 199 of the 555 weather related deaths.
+
+## Q2: Across the United States, which types of events are most common in each state?
+
+```{r table2}
+type_counts <- events_states %>% count(EVENT_TYPE, sort = TRUE)
+state_top <- events_states %>%
+  count(STATE, EVENT_TYPE) %>%
+  group_by(STATE) %>%
+  mutate(state_total = sum(n)) %>%
+  slice_max(n, n=1, with_ties = FALSE) %>%
+  ungroup() %>% arrange(desc(state_total))
+kable(state_top, caption = "Table 2. Most common event type in each state ( n = events of that type)")
+```
+
+```{r fig.height=10, fig.cap="Figure 2. Number of events for the 10 most common event types in each state, JAN-AUG 2026. Darker colors = more events"}
+top10_types <- type_counts$EVENT_TYPE[1:10]
+events_states %>%
+  filter(EVENT_TYPE %in% top10_types) %>%
+  count(STATE, EVENT_TYPE) %>%
+  ggplot(aes(x = EVENT_TYPE, y = STATE, fill = n)) + geom_tile(color = "white") + 
+  scale_fill_gradient(low = "#FFF5EB", high = "#7F2704", trans = "sqrt", name = "Events") + labs(title= "Most common weather events by state, 2026", x = NULL, y = NULL) + theme_minimal() + theme(axis.text.x = element_text(angle = 40, hjust = 1))
+```
+According to the results, Thunderstorm Wind was the most common type in the country, with 22,407 events. It was also the most common event in 35 of the 50 states and DC. Texas had the most events overall (4,265), with Illinois and Oklahoma following behind. However, some states did have a different most common event. Specifically, hail was the most common in Minnesota, Nebraska, Wisconsin, and Colorado whereas drought was the most common in Georgia, New Mexico, and Maine. High wind was the most common in Montana, Wyoming, and Nevada. A few states also had other events such as flood being the most common in California, blizzard in Alaska, and wildfire in Washington, and flash flood in Hawaii. 
+
+## Q3: Which events are characteristic of which months? 
+
+```{r fig3, fig.height=8, fig.cap="Figure 3. Percent of each event type's events that happened in each month, JAN-AUG 2026. Each row adds up to 100%" }
+top15_types <- type_counts$EVENT_TYPE[1:15]
+month_profile <- events %>%
+  filter(EVENT_TYPE %in% top15_types, !is.na(month)) %>%
+  mutate(month = droplevels(month)) %>%
+  count(EVENT_TYPE, month) %>%
+  complete(EVENT_TYPE, month, fill = list(n = 0)) %>%
+  group_by(EVENT_TYPE) %>% mutate(share = n / sum(n)) %>% ungroup()
+ggplot(month_profile, aes(x = month, y = EVENT_TYPE, fill = share )) +
+  geom_tile(color = "white") +
+  scale_fill_gradient(low = "#FFF5EB", high = "#D94801", labels = percent, name = "Share") + scale_x_discrete(labels = function(x) substr(x,1,3)) +
+  labs(title = "When each weather event happens, JAN-AUG 2026", x = NULL, y = NULL) + theme_minimal()
+```
+```{r table3}
+peak_months <- events %>%
+  filter(!is.na(month)) %>%
+  count(EVENT_TYPE, month) %>%
+  group_by(EVENT_TYPE) %>%
+  mutate(total = sum(n), share = round(100 * n / total)) %>%
+  slice_max(n, n = 1, with_ties = FALSE) %>%
+  ungroup() %>% arrange(desc(total))
+kable(head(peak_months, 20), caption = "Table 3. Peak month for the 20 most common event types (share in %)")
+```
+
+Based on the results, most event types happen during specific times throughout the year. Cold and winter events were most common in January, with 79% of Extreme Cold/Wind Chill events and 72% of Winter Storm events. High wind events peaked in March (41%) and Hail peaked in April (32%). Thunderstorm Wind and Tornadoes were the most common in June whereas Heat events peaked in July with 67% of Excessive Heat events. Flash Floods also peaked in July. To note, data is limited since it only goes up to August, so the full trends for the fall months are not included in this analysis. 
+
+## Q4: How does economic damage compare across event types, and does it match the pattern for health impact?
+
+```{r table4}
+damage_by_type <- events %>%
+  group_by(EVENT_TYPE) %>%
+  summarise(property_M = round(sum(prop_dmg) / 1e6, 1),
+            crops_M = round(sum(crop_dmg) / 1e6, 1),
+            total_M = round(sum(total_dmg) / 1e6, 1), .groups = "drop") %>%
+  arrange(desc(total_M))
+kable(head(damage_by_type, 10), caption = "Table 4. Top 10 event types by damage (millions of $), JAN-AUG 2026 ")
+```
+
+```{r fig4, fig.cap="Figure 4. Total Property and Crop damage for the 10 most expensive event types, JAN-AUG 2026."}
+top10_dmg <- head(damage_by_type, 10)
+ggplot(top10_dmg, aes(x = total_M, y = reorder(EVENT_TYPE, total_M))) + geom_col(fill = "#35978F") +
+  labs(title = "Most Expensive weather events, U.S. 2026", x = "Damage (millions of $)", y = NULL) + theme_minimal()
+intersect(top10_dmg$EVENT_TYPE, top10_health$EVENT_TYPE)
+```
+
+According to the results, Wildfires caused the most damage at $1.65 billion followed by Flash Floods ($1.52 billion), Hail ($0.91 billion), and Floods ($0.78 billion). All together, weather events caused about $6.6 billion in damage. Frost/Freeze is important to note because almost all of its damage was to crops ($81 million). One key finding is that Excessive Heat, which was the most harmful event to people, did not make the top 10 for damage at all. Only Wildfire, Flash Flood, Tornado, and Thunderstorm Wind appeared on both top 10 lists. This suggests that health impact and economic damage come mostly from different types of events. 
+
+
+# Conclusion 
+
+Overall, this analysis showed heat was the biggest threat to people's health in 2026, even though it caused very little property damage. This means that the events that are most dangerous to people are not always the ones that cost the most money. Thunderstorm Wind was the most common event in most states, and most events followed clear seasonal patterns, which could help communities prepare for certain risks at certain times of the year. There are limitations worth noting: the 2026 data only covers January through August, so the results do not reflect the full year, and the damage amounts are NOAA's estimates, so the real costs may be different. 
